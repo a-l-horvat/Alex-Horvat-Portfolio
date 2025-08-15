@@ -1,4 +1,16 @@
 "use client";
+
+// NOTE: This component is a lightly modified copy of the original
+// `components/scene/Experience.tsx` from the Alex‑Horvat‑Portfolio
+// repository.  The modifications consolidate all walkable surfaces into a
+// single array for player ground detection.  Previously only the flat
+// plane exported from `Ground.tsx` was exposed to the player’s
+// `downRay` via the `__groundTargets` property.  As a result the
+// player could not reliably walk or jump on other meshes (for example
+// the placeholder island) because the downward ray never intersected
+// those objects.  By collecting references to each walkable mesh into
+// a single array we ensure the player remains grounded on any shape.
+
 import { useFrame } from "@react-three/fiber";
 import { useMemo, useRef } from "react";
 import * as THREE from "three";
@@ -17,20 +29,33 @@ import { Dog } from "./Dog";
 export default function Experience() {
   useRenderCounter("Experience");
 
+  // A directional light that gently drifts in the X direction.  This
+  // reference is captured to permit slight animation in `useFrame`.
   const sun = useRef<THREE.DirectionalLight>(null);
+  // Collect individual mesh groups for ground detection.  Each ref
+  // corresponds to a logical walkable surface.  When adding new
+  // walkable geometry (e.g. cliffs, bridges), define a new ref and
+  // include it in the `__groundTargets` array.
   const groundGroup = useRef<THREE.Group>(null);
+  const islandGroup = useRef<THREE.Group>(null);
 
   useFrame((state, dt) => {
     // tiny sun drift for life
     if (sun.current) sun.current.position.x += Math.sin(Date.now() * 0.0001) * dt;
 
-    // Expose ground target to Player’s downRay
-    (state.camera as any).__groundTargets = [groundGroup.current].filter(Boolean);
+    // Expose all walkable targets to Player’s downRay.  The
+    // `__groundTargets` property is read in Player.tsx to determine
+    // whether the avatar is grounded.  If additional groundlike
+    // objects are added in the scene, append their refs here.
+    (state.camera as any).__groundTargets = [
+      groundGroup.current,
+      islandGroup.current,
+    ].filter(Boolean);
   });
 
   const monuments = useMemo(
     () => chapters.map((c, i) => <ChapterMonument key={c.id} index={i} chapter={c} />),
-    []
+    [],
   );
 
   const SHOW_GROUND = true;
@@ -60,7 +85,7 @@ export default function Experience() {
         <Physics gravity={[0, -9.81, 0]}>
           {/* Ground/Island as fixed bodies so the player can collide */}
           {SHOW_GROUND && (
-            <RigidBody type="fixed" restitution={0} friction={1}>
+            <RigidBody type="fixed" restitution={0} friction={1} colliders="trimesh">
               <group ref={groundGroup}>
                 <Ground />
               </group>
@@ -68,8 +93,10 @@ export default function Experience() {
           )}
 
           {SHOW_ISLAND && (
-            <RigidBody type="fixed" restitution={0} friction={1}>
-              <Island />
+            <RigidBody type="fixed" restitution={0} friction={1} colliders="trimesh">
+              <group ref={islandGroup}>
+                <Island />
+              </group>
             </RigidBody>
           )}
 
