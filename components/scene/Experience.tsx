@@ -12,9 +12,9 @@
 // a single array we ensure the player remains grounded on any shape.
 
 import { useFrame } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useEffect } from "react";
 import * as THREE from "three";
-import { KeyboardControls, PointerLockControls } from "@react-three/drei";
+import { KeyboardControls, PointerLockControls, Environment, Sky, ContactShadows } from "@react-three/drei";
 import { Physics, RigidBody } from "@react-three/rapier";
 
 import { chapters } from "@/data/chapters";
@@ -25,6 +25,10 @@ import { ChapterMonument } from "./ChapterMonument";
 import { Ground } from "./Ground";
 import Player from "./Player";
 import { Dog } from "./Dog";
+import { Mounds } from "./Mounds";
+import { GroundManager } from "@/lib/GroundManager";
+import { DayNightController } from "./Environment/DayNightController";
+import Atmosphere from "./Environment/Atmosphere";
 
 export default function Experience() {
   useRenderCounter("Experience");
@@ -36,38 +40,51 @@ export default function Experience() {
   // corresponds to a logical walkable surface.  When adding new
   // walkable geometry (e.g. cliffs, bridges), define a new ref and
   // include it in the `__groundTargets` array.
-  const groundGroup = useRef<THREE.Group>(null);
-  const islandGroup = useRef<THREE.Group>(null);
+  const groundGroup = useRef<THREE.Group>(new THREE.Group());
+  const islandGroup = useRef<THREE.Group>(new THREE.Group());
+  const moundsGroup = useRef<THREE.Group>(new THREE.Group());
+
+  const SUN_DIR: [number, number, number] = useMemo(() => [-1.4, 0.95, -0.5], []);
+  // GroundManager instance to expose ground targets to the camera.
+  const groundManagerRef = useRef<GroundManager | null>(null);
+
+  useEffect(() => {
+    // Initialize the ground manager with known ground surfaces.  More
+    // surfaces can be registered later via groundManager.register().
+    groundManagerRef.current = new GroundManager(groundGroup, islandGroup, moundsGroup);
+  }, []);
 
   useFrame((state, dt) => {
     // tiny sun drift for life
     if (sun.current) sun.current.position.x += Math.sin(Date.now() * 0.0001) * dt;
-
-    // Expose all walkable targets to Player’s downRay.  The
-    // `__groundTargets` property is read in Player.tsx to determine
-    // whether the avatar is grounded.  If additional groundlike
-    // objects are added in the scene, append their refs here.
-    (state.camera as any).__groundTargets = [
-      groundGroup.current,
-      islandGroup.current,
-    ].filter(Boolean);
+    // Update the camera’s ground targets via the ground manager
+    groundManagerRef.current?.update(state.camera);
   });
 
   const monuments = useMemo(
-    () => chapters.map((c, i) => <ChapterMonument key={c.id} index={i} chapter={c} />),
+    () =>
+      chapters.map((c, i) => (
+        <RigidBody key={c.id} type="fixed" colliders="trimesh" restitution={0} friction={1}>
+          <ChapterMonument index={i} chapter={c} />
+        </RigidBody>
+      )),
     [],
   );
 
   const SHOW_GROUND = true;
-  const SHOW_ISLAND = true;
+  const SHOW_ISLAND = false;
   const SHOW_MONUMENTS = true;
   const SHOW_PLAYER = true;
   const SHOW_DOG = true;
 
   return (
     <>
-      <directionalLight ref={sun} position={[2, 5, 2]} intensity={1} castShadow />
-      <ambientLight intensity={0.4} />
+      {/* Atmosphere */}
+      <DayNightController speed={0.02} />
+      <Atmosphere />
+
+      {/* Soft contact shadows to “seat” objects */}
+      <ContactShadows frames={1} opacity={0.5} scale={80} blur={2.8} far={30} resolution={1024} />
 
       <KeyboardControls
         map={[
@@ -99,6 +116,11 @@ export default function Experience() {
               </group>
             </RigidBody>
           )}
+
+          {/* Spread mounds around the place to test walking */}
+          <group ref={moundsGroup}>
+            <Mounds />
+          </group>
 
           {SHOW_MONUMENTS && monuments}
 

@@ -18,7 +18,7 @@ export default function Page() {
       <div className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between px-4 py-3">
         <h1 className="pointer-events-auto select-none text-sm uppercase tracking-[0.2em] text-zinc-400">Alex • Interactive Portfolio</h1>
       </div>
-      <GithubProjectsPanel />
+      {/* <GithubProjectsPanel /> */}
     </main>
     // </DevErrorBoundary>
   );

@@ -22,7 +22,7 @@ function ChapterMonumentBase({ chapter, index }: { chapter: Chapter; index: numb
 
   return (
     <group ref={ref} position={position}>
-      <mesh castShadow onClick={handleClick}>
+      <mesh castShadow onClick={handleClick} receiveShadow>
         <dodecahedronGeometry args={[1.2, 0]} />
         <meshStandardMaterial
           color={chapter.color}

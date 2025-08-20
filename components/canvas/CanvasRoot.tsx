@@ -20,10 +20,15 @@ export default function CanvasRoot() {
     <div className="w-screen h-screen">
       <KeyboardControls map={controlsMap}>
         <Canvas
+          dpr={[1, 2]}
           shadows
-          camera={{ position: [0, 2, 5], fov: 50 }}
-          style={{ width: "100%", height: "100%" }} // important
+          gl={{ antialias: true }}
+          camera={{ fov: 55, position: [6, 3.5, 10], near: 0.1, far: 50 }}
+          onCreated={({ gl }) => {
+            gl.toneMappingExposure = 1.1; // a tad brighter for that sunset warmth
+          }}
         >
+          <color attach="background" args={['#1b1410']} />
           <Suspense fallback={null}>
             <Experience />
           </Suspense>

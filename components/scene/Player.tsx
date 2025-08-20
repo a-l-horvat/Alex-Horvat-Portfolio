@@ -1,96 +1,79 @@
 "use client";
 
-// This is a modified copy of the original
-// `components/scene/Player.tsx` from the Alex‑Horvat‑Portfolio project.
-// It adds proper jump handling and improves ground detection so that the
-// player can walk and run across arbitrary mesh shapes designated as
-// ground.  A downward ray is cast from the rigid‑body’s center rather
-// than from the camera to make the distance check consistent across
-// uneven terrain.  When the user presses the jump key and the player is
-// grounded, a vertical velocity is injected to perform a hop.
-
 import { useFrame, useThree } from "@react-three/fiber";
-import { CapsuleCollider, RigidBody, useRapier } from "@react-three/rapier";
-import { useRef } from "react";
+import { CapsuleCollider, RapierRigidBody, RigidBody } from "@react-three/rapier";
+import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { useKeyboardControls } from "@react-three/drei";
 import { usePlayerState } from "@/stores/playerState";
 
-// Temporary vectors reused each frame to avoid allocations.  See
-// https://threejs.org/docs/#api/en/math/Vector3 for details.
+// --- scratch vectors (no allocations in the frame loop) ---
 const tmp = new THREE.Vector3();
 const fwd = new THREE.Vector3();
 const rightVec = new THREE.Vector3();
 const downRay = new THREE.Raycaster();
 
-// Capsule dimensions must match the collider defined in JSX below.
+// --- capsule dims must match the collider below ---
 const CAPSULE_RADIUS = 0.5;
 const CAPSULE_HALF_HEIGHT = 0.35;
 
+// tuning
+const JUMP_VELOCITY = 6;       // try 5–7
+const FOOT_EPS = 0.02;         // extra slack for grounded ray
+const EYE_OFFSET = 0.75;       // camera offset above capsule top
+
 export default function Player() {
-  // A ref to the Rapier rigid body controlling the player.  The
-  // type is kept broad to avoid importing internal types; see
-  // `@react-three/rapier` docs for details on `RigidBodyApi`.
-  const bodyRef = useRef<any>(null);
+  const bodyRef = useRef<RapierRigidBody>(null);
+  const canJumpRef = useRef(true);
+  const lastGroundedRef = useRef(false);
+  const queuedJumpRef = useRef(false);
+
   const { camera } = useThree();
-  // Grab the Rapier API.  Currently unused but left here for future
-  // enhancements (e.g. using a character controller).
-  const rapier = useRapier();
-  // Keyboard controls mapping is configured in Experience.tsx.  The
-  // `getKeys` function returns an object of booleans keyed by action
-  // names.
   const [subscribeKeys, getKeys] = useKeyboardControls();
 
   useFrame((_, dt) => {
     const rb = bodyRef.current;
     if (!rb) return;
 
-    // Compute whether the player is grounded by casting a ray downwards
-    // from the rigid body’s centre.  This avoids issues where the
-    // camera’s eye height causes an inconsistent distance check when
-    // walking on irregular meshes.  The ray will intersect any
-    // object listed in the camera’s `__groundTargets` array (set by
-    // Experience.tsx).  If the hit is within one capsule length
-    // (radius + halfHeight) we consider the player grounded.
+    // ----- grounded check (ray from body center down) -----
     const origin = rb.translation();
-    downRay.set(
-      new THREE.Vector3(origin.x, origin.y, origin.z),
-      new THREE.Vector3(0, -1, 0),
-    );
+    downRay.set(new THREE.Vector3(origin.x, origin.y, origin.z), new THREE.Vector3(0, -1, 0));
     const groundTargets: any[] = (camera as any).__groundTargets ?? [];
-    const groundHit = downRay.intersectObjects(groundTargets, true)[0];
-    const grounded = !!groundHit && groundHit.distance <= CAPSULE_RADIUS + CAPSULE_HALF_HEIGHT + 0.1;
+    const hit = downRay.intersectObjects(groundTargets, true)[0];
+
+    // current linear velocity
+    const lin = rb.linvel();
+
+    // consider grounded only if close to ground AND not moving up
+    const grounded =
+      !!hit &&
+      hit.distance <= CAPSULE_HALF_HEIGHT + CAPSULE_RADIUS + FOOT_EPS &&
+      lin.y <= 0.05;
+
     usePlayerState.getState().set({ isGrounded: grounded });
 
-    // Read movement input.  Right‑hand side destructures rename
-    // conflicting identifiers.
-    const { forward, backward, left, right: rightKey, sprint, jump } = getKeys();
+    // re-arm jump on landing edge
+    if (grounded && !lastGroundedRef.current) {
+      canJumpRef.current = true;
+    }
+    lastGroundedRef.current = grounded;
 
-    // Build a direction vector in camera space based on WASD inputs.  We
-    // accumulate forward/backward into the Z component and left/right
-    // into the X component, then normalise.  Note the `Number(...)`
-    // conversion transforms booleans into 0/1.
-    fwd.set(0, 0, Number(backward) - Number(forward));
+    // ----- movement input -> world-space direction -----
+    const { forward, backward, left, right: rightKey, sprint } = getKeys();
+    fwd.set(0, 0, Number(forward) - Number(backward));
     rightVec.set(Number(rightKey) - Number(left), 0, 0);
     tmp.copy(fwd).add(rightVec);
     if (tmp.lengthSq() > 1e-6) tmp.normalize();
 
-    // Derive the camera’s forward (yaw) direction and strafe vector on
-    // the XZ plane.  This ensures movement respects the current view
-    // orientation.
     const yaw = camera.getWorldDirection(new THREE.Vector3());
-    yaw.y = 0;
-    yaw.normalize();
+    yaw.y = 0; yaw.normalize();
     const strafe = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), yaw).negate();
     const moveDir = new THREE.Vector3()
       .addScaledVector(yaw, tmp.z)
       .addScaledVector(strafe, tmp.x);
     if (moveDir.lengthSq() > 1e-6) moveDir.normalize();
 
-    // Determine walking or sprinting speed and update stamina via
-    // zustand.  When sprinting the player drains stamina; otherwise
-    // stamina refills over time.  If stamina is depleted the
-    // `isSprinting` flag is reset and the walk speed is used.
+    // ----- speed & stamina -----
     const st = usePlayerState.getState();
     let speed = st.speed;
     let stamina = st.stamina;
@@ -103,33 +86,51 @@ export default function Player() {
       st.set({ isSprinting: false, stamina });
     }
 
-    // Compute the desired horizontal velocity.
-    const desired = moveDir.multiplyScalar(speed);
-    // Retrieve current linear velocity from Rapier to preserve
-    // vertical motion when not jumping.
-    const linvel = rb.linvel();
-    // If jump is pressed and we’re grounded, inject a vertical velocity
-    // to hop.  A small positive value (e.g. 5) gives a gentle jump;
-    // tweak this constant to achieve the desired height.  Otherwise
-    // preserve the existing Y velocity from physics.
-    const jumpVelocity = 5;
-    const newY = jump && grounded ? jumpVelocity : linvel.y;
-    rb.setLinvel({ x: desired.x, y: newY, z: desired.z }, true);
+    // ----- jump consume (NO impulse; set Y once) -----
+    // start with current Y so gravity is preserved
+    let newY = rb.linvel().y;
 
-    // Apply head bobbing.  The amplitude and frequency increase when
-    // sprinting.  Only bob when the player is moving horizontally.
+    if (grounded && canJumpRef.current && queuedJumpRef.current) {
+      newY = JUMP_VELOCITY;         // takeoff vertical speed
+      canJumpRef.current = false;   // lock until we land
+      queuedJumpRef.current = false;
+    }
+
+    // ---- apply velocity: set XZ each frame, preserve Y ----
+    const desired = moveDir.multiplyScalar(speed);
+
+    // IMPORTANT: re-read Y just before applying, so we don't write a stale value.
+    const latestY = rb.linvel().y;
+    if (queuedJumpRef.current === false && newY === latestY) {
+      // no jump this frame -> keep whatever physics has now
+      rb.setLinvel({ x: desired.x, y: latestY, z: desired.z }, true);
+    } else {
+      // we set a jump this frame -> apply our newY
+      rb.setLinvel({ x: desired.x, y: newY, z: desired.z }, true);
+    }
+
+    // ----- camera follow (head-aligned + bob) -----
     const bobAmp = st.isSprinting ? 0.03 : 0.015;
     const bobFreq = st.isSprinting ? 11 : 7;
     const t = performance.now() / 1000;
-    // Reset camera Y each frame relative to the rigidbody’s head height.
-    const baseHeight = CAPSULE_HALF_HEIGHT + CAPSULE_RADIUS + 0.75;
-    camera.position.y = baseHeight + (moveDir.lengthSq() ? Math.sin(t * bobFreq) * bobAmp : 0);
+    const bob = moveDir.lengthSq() ? Math.sin(t * bobFreq) * bobAmp : 0;
+    const headTop = CAPSULE_HALF_HEIGHT + CAPSULE_RADIUS;
+
+    camera.position.set(origin.x, origin.y + headTop + EYE_OFFSET + bob, origin.z);
   });
 
-  // Compose the rigid body and collider.  The CapsuleCollider’s
-  // arguments must align with the constants defined above.  An
-  // invisible pivot is included so the PointerLockControls can attach
-  // the camera without creating an extra visible mesh.
+  // queue jump on keydown; consumed in useFrame (prevents races)
+  useEffect(() => {
+    const unsub = subscribeKeys(
+      (s) => s.jump,
+      (pressed) => {
+        if (!pressed) return;
+        queuedJumpRef.current = true;
+      }
+    );
+    return () => unsub();
+  }, [subscribeKeys]);
+
   return (
     <RigidBody
       ref={bodyRef}
@@ -137,12 +138,13 @@ export default function Player() {
       mass={60}
       lockRotations
       enabledTranslations={[true, true, true]}
-      position={[0, CAPSULE_HALF_HEIGHT + CAPSULE_RADIUS, 0]}
-      friction={2}
+      position={[0, CAPSULE_HALF_HEIGHT + CAPSULE_RADIUS + 0.05, 0]}
+      friction={0.25}
       restitution={0}
       canSleep={false}
     >
-      <CapsuleCollider args={[CAPSULE_RADIUS, CAPSULE_HALF_HEIGHT]} />
+      {/* NOTE: args = [halfHeight, radius] */}
+      <CapsuleCollider args={[CAPSULE_HALF_HEIGHT, CAPSULE_RADIUS]} />
       <mesh visible={false}>
         <boxGeometry args={[0.01, 0.01, 0.01]} />
         <meshBasicMaterial />

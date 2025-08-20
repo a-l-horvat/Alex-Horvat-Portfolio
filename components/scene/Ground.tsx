@@ -38,7 +38,7 @@ useRenderCounter("Experience");
   return (
     <mesh receiveShadow rotation={[-Math.PI / 2, 0, 0]}>
       <planeGeometry args={[500, 500]} />
-      <meshStandardMaterial map={tex.map} normalMap={tex.normalMap} color="#45322a" />
+      <meshStandardMaterial map={tex.map} normalMap={tex.normalMap} color="#8f624fff" />
     </mesh>
   );
 }
